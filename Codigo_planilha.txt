@@ -1,0 +1,79 @@
+// Pendências Bem Viver 3: recebe os lançamentos do site e grava na planilha.
+// Cole tudo em Extensões > Apps Script, troque o código abaixo e implante como App da Web.
+const CODIGO = 'troque-este-codigo';
+
+const ABA = 'Pendências';
+const CAB = ['ID', 'Quadra', 'Lote', 'Casa', 'Pendência', 'Serviço', 'Responsável', 'Situação', 'Programada', 'Anotada em', 'Executada em', 'Ordem'];
+
+function doGet() { return ContentService.createTextOutput('Planilha de pendências no ar.'); }
+
+function doPost(e) {
+  const trava = LockService.getScriptLock();
+  try {
+    trava.waitLock(20000);
+    const d = JSON.parse(e.postData.contents);
+    if (String(d.cod || '') !== CODIGO) return sai({ erro: 'codigo' });
+    const s = aba(), n = s.getLastRow() - 1;
+    const L = n > 0 ? s.getRange(2, 1, n, CAB.length).getDisplayValues() : [];
+    const onde = {}, props = PropertiesService.getScriptProperties();
+    L.forEach((v, i) => { if (v[0]) onde[v[0]] = i; });
+    const mudou = {};
+    (d.ops || []).forEach(o => {
+      if (o.cfg) { props.setProperty('cfg', JSON.stringify(o.cfg)); return; }
+      if (!/^[\w-]{1,60}$/.test(o.id || '')) return;
+      let i = onde[o.id];
+      if (i !== undefined && o.novo) return;
+      const p = o.p || {};
+      if (i === undefined) {
+        if (!p.q || !p.l || !p.t) return;
+        i = L.length; onde[o.id] = i;
+        L.push([o.id, p.q, p.l, o.h || '', '', '', '', 'Aberta', '', '', '', p.n || '']);
+      }
+      const v = L[i];
+      if ('t' in p) v[4] = p.t;
+      if ('s' in p) v[5] = p.s;
+      if ('r' in p) v[6] = p.r;
+      if ('f' in p) v[7] = p.f ? 'Executada' : 'Aberta';
+      if ('x' in p) v[7] = p.x ? 'Excluída' : 'Aberta';
+      if ('g' in p) v[8] = p.g ? 'Sim' : '';
+      if ('c' in p) v[9] = br(p.c);
+      if ('d' in p) v[10] = br(p.d);
+      mudou[i] = true;
+    });
+    const idx = Object.keys(mudou).map(Number).sort((a, b) => a - b);
+    // Grava em blocos de linhas seguidas
+    for (let a = 0; a < idx.length;) {
+      let b = a;
+      while (b + 1 < idx.length && idx[b + 1] === idx[b] + 1) b++;
+      const bloco = L.slice(idx[a], idx[b] + 1).map(v => v.map(texto));
+      const falta = idx[b] + 2 - s.getMaxRows();
+      if (falta > 0) s.insertRowsAfter(s.getMaxRows(), falta + 200);
+      s.getRange(idx[a] + 2, 1, bloco.length, CAB.length).setNumberFormat('@').setValues(bloco);
+      a = b + 1;
+    }
+    const itens = {};
+    L.forEach(v => {
+      if (!v[0]) return;
+      itens[v[0]] = { q: ('0' + v[1]).slice(-2), l: Number(v[2]), t: v[4], s: v[5], r: v[6], f: v[7] === 'Executada', x: v[7] === 'Excluída', g: v[8] === 'Sim', c: iso(v[9]), d: iso(v[10]), n: Number(v[11]) || 0 };
+    });
+    const cfg = props.getProperty('cfg');
+    return sai({ itens: itens, cfg: cfg ? JSON.parse(cfg) : null });
+  } catch (err) {
+    return sai({ erro: String(err && err.message || err) });
+  } finally { trava.releaseLock(); }
+}
+
+function aba() {
+  const p = SpreadsheetApp.getActiveSpreadsheet();
+  let s = p.getSheetByName(ABA);
+  if (!s) s = p.insertSheet(ABA);
+  if (s.getLastRow() === 0) {
+    s.getRange(1, 1, 1, CAB.length).setValues([CAB]).setFontWeight('bold');
+    s.setFrozenRows(1);
+  }
+  return s;
+}
+const texto = v => { v = String(v === undefined || v === null ? '' : v).slice(0, 500); return /^[=+]/.test(v) ? "'" + v : v; };
+const br = d => d ? String(d).split('-').reverse().join('/') : '';
+const iso = d => /^\d\d\/\d\d\/\d{4}$/.test(d) ? d.split('/').reverse().join('-') : '';
+function sai(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
